@@ -184,6 +184,8 @@ typedef Element = Dynamic;
 @:access(openfl.display.DisplayObjectRenderer)
 @:access(openfl.display.LoaderInfo)
 @:access(openfl.display.Sprite)
+@:access(openfl.display.BitmapData)
+@:access(openfl.display.OpenGLRenderer)
 @:access(openfl.display.Stage3D)
 @:access(openfl.events.Event)
 @:access(openfl.events.UncaughtErrorEvents)
@@ -1020,6 +1022,59 @@ class Stage extends DisplayObjectContainer #if lime implements IModule #end
 	@:noCompletion private var __pendingMouseY:Int;
 	@:noCompletion private var __quality:StageQuality;
 	@:noCompletion private var __renderer:DisplayObjectRenderer;
+	#if (lime && !disable_cffi && (!html5 || !canvas))
+	@:noCompletion private var __renderResolutionWidth:Int = 0;
+	@:noCompletion private var __renderResolutionHeight:Int = 0;
+	@:noCompletion private var __resolutionBitmap:BitmapData;
+	@:noCompletion private var __resolutionRenderer:OpenGLRenderer;
+	@:noCompletion private var __resolutionMatrix:Matrix = new Matrix();
+
+	public function setRenderResolution(width:Int, height:Int):Void
+	{
+		__renderResolutionWidth = width > 0 && height > 0 ? width : 0;
+		__renderResolutionHeight = width > 0 && height > 0 ? height : 0;
+		__renderDirty = true;
+		if (__renderResolutionWidth == 0) __releaseResolutionTarget();
+	}
+
+	@:noCompletion private function __releaseResolutionTarget():Void
+	{
+		if (__resolutionBitmap != null) __resolutionBitmap.dispose();
+		__resolutionBitmap = null;
+		__resolutionRenderer = null;
+	}
+
+	@:noCompletion private function __renderAtResolution():Bool
+	{
+		if (__renderResolutionWidth <= 0 || __renderResolutionHeight <= 0 || context3D == null
+			|| __renderer == null || __renderer.__type != OPENGL || stageWidth <= 0 || stageHeight <= 0)
+			return false;
+		var ratio = Math.min(__renderResolutionWidth / stageWidth, __renderResolutionHeight / stageHeight);
+		var width = Std.int(Math.max(1, Math.round(stageWidth * ratio)));
+		var height = Std.int(Math.max(1, Math.round(stageHeight * ratio)));
+		if (__resolutionBitmap == null || __resolutionBitmap.width != width || __resolutionBitmap.height != height)
+		{
+			__releaseResolutionTarget();
+			__resolutionBitmap = new BitmapData(width, height, true, 0x00000000);
+			__resolutionBitmap.getTexture(context3D);
+			__resolutionBitmap.disposeImage();
+			__resolutionRenderer = new OpenGLRenderer(context3D, __resolutionBitmap);
+			__resolutionRenderer.__stage = this;
+			__resolutionRenderer.__pixelRatio = 1;
+			__resolutionRenderer.__worldTransform = new Matrix();
+			__resolutionRenderer.__resize(width, height);
+		}
+		__resolutionRenderer.__worldTransform.setTo(width / stageWidth, 0, 0, height / stageHeight, 0, 0);
+		__resolutionRenderer.__allowSmoothing = quality != LOW;
+		__resolutionBitmap.fillRect(__resolutionBitmap.rect, 0x00000000);
+		__resolutionBitmap.__drawGL(this, __resolutionRenderer);
+		__resolutionMatrix.setTo(stageWidth / width, 0, 0, stageHeight / height, 0, 0);
+		__resolutionBitmap.__updateTransforms(__resolutionMatrix);
+		__renderer.__render(__resolutionBitmap);
+		return true;
+	}
+	#end
+
 	@:noCompletion private var __rendering:Bool;
 	@:noCompletion private var __rollOutStack:Array<DisplayObject>;
 	@:noCompletion private var __scaleMode:StageScaleMode;
@@ -2354,7 +2409,10 @@ class Stage extends DisplayObjectContainer #if lime implements IModule #end
 					__renderer.__clear();
 				}
 
-				__renderer.__render(this);
+				#if (lime && !disable_cffi && (!html5 || !canvas))
+				if (!__renderAtResolution())
+				#end
+					__renderer.__render(this);
 			}
 			else if (context3D == null)
 			{
@@ -2450,6 +2508,10 @@ class Stage extends DisplayObjectContainer #if lime implements IModule #end
 
 	@:noCompletion private function __onLimeRenderContextLost():Void
 	{
+		#if (lime && !disable_cffi && (!html5 || !canvas))
+		__resolutionBitmap = null;
+		__resolutionRenderer = null;
+		#end
 		__renderer = null;
 		context3D = null;
 
